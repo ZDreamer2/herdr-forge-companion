@@ -10,8 +10,10 @@ import { buildTargetUrl } from "./resolve.js";
 
 const FOLLOW_STORAGE_KEY = "forge-companion.autoFollow";
 const FOLLOW_DEBOUNCE_MS = 120;
-const MID_NAV_RETRY_WINDOW_MS = 3_000;
-const MID_NAV_RETRY_DELAY_MS = 400;
+const RECENT_WINDOW_MS = 15_000;
+const RETRY_DELAYS_MS = [250, 500, 1_000, 1_500];
+const OPEN_RETRY_WINDOW_MS = 3_000;
+const OPEN_RETRY_DELAY_MS = 400;
 
 function readSavedFollow() {
   try {
@@ -33,6 +35,8 @@ export default class ForgeCompanion extends View {
     this.autoFollow = readSavedFollow();
     this.busy = false;
     this.connected = false;
+    this.retrying = false;
+    this.lastSyncedName = null;
     this.matched = null;
     this.lastSpaceKey = null;
     this.lastDeliveredAt = 0;
@@ -113,17 +117,29 @@ export default class ForgeCompanion extends View {
     let result = await navigateRemoteWindow(resolved.controlOrigin, { window: config.window, url });
     if (token !== this.followToken) return;
 
-    // Retry once if the companion window was mid-navigation between workspace ports.
-    if (!result.delivered && Date.now() - this.lastDeliveredAt < MID_NAV_RETRY_WINDOW_MS) {
-      await cx.sleep(MID_NAV_RETRY_DELAY_MS);
-      if (token !== this.followToken) return;
-      result = await navigateRemoteWindow(resolved.controlOrigin, { window: config.window, url });
+    // Stepped retries cover cold-start and occluded Chromium page loads on single-monitor setups.
+    if (!result.delivered && Date.now() - this.lastDeliveredAt < RECENT_WINDOW_MS) {
+      this.retrying = true;
+      cx.notify();
+      try {
+        for (const delay of RETRY_DELAYS_MS) {
+          await cx.sleep(delay);
+          if (token !== this.followToken) return;
+          result = await navigateRemoteWindow(resolved.controlOrigin, { window: config.window, url });
+          if (token !== this.followToken) return;
+          if (result.delivered) break;
+        }
+      } finally {
+        if (token === this.followToken) this.retrying = false;
+      }
     }
     if (result.delivered) {
       this.connected = true;
       this.lastDeliveredAt = Date.now();
+      this.lastSyncedName = resolved.name;
     } else {
       this.connected = false;
+      this.lastSyncedName = null;
     }
   }
 
@@ -156,15 +172,21 @@ export default class ForgeCompanion extends View {
       if (!url) return;
       const platform = appWindow()?.platform ?? "windows";
 
-      const result = await navigateRemoteWindow(resolved.controlOrigin, { window: config.window, url });
+      let result = await navigateRemoteWindow(resolved.controlOrigin, { window: config.window, url });
+      if (!result.delivered && Date.now() - this.lastDeliveredAt < OPEN_RETRY_WINDOW_MS) {
+        await cx.sleep(OPEN_RETRY_DELAY_MS);
+        result = await navigateRemoteWindow(resolved.controlOrigin, { window: config.window, url });
+      }
       if (result.delivered) {
         this.connected = true;
         this.lastDeliveredAt = Date.now();
+        this.lastSyncedName = resolved.name;
         await focusCompanionWindow({ platform, window: config.window });
       } else {
         await launchCompanionWindow(url, config, { platform, cx });
         this.connected = true;
         this.lastDeliveredAt = Date.now();
+        this.lastSyncedName = resolved.name;
       }
     } finally {
       this.busy = false;
@@ -185,6 +207,14 @@ export default class ForgeCompanion extends View {
     const follow = this.autoFollow !== false;
     const isMatched = Boolean(this.matched && space && this.matched.spaceId === space.id);
     const label = isMatched ? this.matched.name : "Forge";
+    const followTip = !follow
+      ? "Auto-follow active Space: OFF"
+      : this.retrying
+        ? "Auto-follow: ON · waiting for Forge window…"
+        : this.connected && this.lastSyncedName
+          ? `Auto-follow: ON · synced to ${this.lastSyncedName}`
+          : "Auto-follow: ON · no Forge window connected";
+    const followDotColor = !follow ? t.dim : this.retrying ? t.working : this.connected ? t.accent : t.muted;
     const stop = (_e, cx) => cx.stop_propagation();
     const overlayId = props()?.overlay;
 
@@ -237,10 +267,10 @@ export default class ForgeCompanion extends View {
           .when(follow, (el) => el.bg(t.selected).text_color(t.foreground))
           .when(!follow, (el) => el.text_color(t.muted))
           .hover((s) => s.bg(t.hover).text_color(t.foreground))
-          .tooltip(follow ? "Auto-follow active Space: ON" : "Auto-follow active Space: OFF")
+          .tooltip(followTip)
           .on_mouse_down("left", stop)
           .on_click((_e, cx) => this.toggleFollow(cx))
-          .child(div().size(6).rounded(3).bg(follow ? (this.connected ? t.accent : t.done) : t.dim))
+          .child(div().size(6).rounded(3).bg(followDotColor))
           .child("Auto"),
       )
       .when(Boolean(overlayId), (el) =>
