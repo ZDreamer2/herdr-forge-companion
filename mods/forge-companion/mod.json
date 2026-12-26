@@ -1,0 +1,37 @@
+{
+  "place": "none",
+  "title": "Forge Companion",
+  "overlay": {
+    "kind": "window",
+    "key": "forge-companion",
+    "keep": true
+  },
+  "palette": [
+    {
+      "title": "Forge Companion: Toggle pill",
+      "command": "mod.open",
+      "args": { "name": "forge-companion" },
+      "words": "forge companion pill window"
+    },
+    {
+      "title": "Forge: Open / Focus",
+      "command": "forge-companion.open",
+      "words": "forge browser companion workspace"
+    },
+    {
+      "title": "Forge: Open Issue",
+      "command": "forge-companion.issue",
+      "words": "forge roadmap spec issue"
+    },
+    {
+      "title": "Forge: Open Changes",
+      "command": "forge-companion.changes",
+      "words": "forge diff changes review"
+    },
+    {
+      "title": "Forge: Toggle Auto-Follow",
+      "command": "forge-companion.toggle-follow",
+      "words": "forge follow sync space"
+    }
+  ]
+}

@@ -1,0 +1,8 @@
+{
+  "hubUrl": "http://127.0.0.1:4310",
+  "window": "herdr",
+  "browser": "auto",
+  "appMode": true,
+  "autoFollow": true,
+  "hideSidebar": false
+}
