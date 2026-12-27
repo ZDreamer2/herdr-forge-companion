@@ -176,12 +176,19 @@ export function parseConfig(text) {
   return config;
 }
 
-export function buildTargetUrl(origin, { view = "resume", window: windowId = DEFAULT_WINDOW, hideSidebar = false } = {}) {
+export function buildTargetUrl(origin, { view = "resume", window: windowId = DEFAULT_WINDOW, hideSidebar = false, catalog } = {}) {
   const base = normalizeOrigin(origin);
   const safeWindow = isRemoteWindowId(windowId) ? windowId : DEFAULT_WINDOW;
   if (!base) return null;
   const sidebar = hideSidebar ? "&sidebar=hidden" : "";
   if (view === "issue") return `${base}/?view=issue&window=${safeWindow}${sidebar}`;
+  if (view === "chunk-plan") {
+    const path = catalog?.defaultPlanPath;
+    if (catalog?.status !== "available" || catalog.stale || typeof path !== "string" || !path.endsWith("/ChunkPlan.md")) return null;
+    // Keep even shell punctuation out of the app-mode launch argument.
+    const encoded = encodeURIComponent(path).replace(/[!'()*~]/g, (c) => `%${c.charCodeAt(0).toString(16)}`);
+    return `${base}/?comparison=chunk-plan&planPath=${encoded}&window=${safeWindow}${sidebar}`;
+  }
   if (view === "changes") return `${base}/?window=${safeWindow}${sidebar}`;
   return `${base}/?window=${safeWindow}${sidebar}&resume=1`;
 }

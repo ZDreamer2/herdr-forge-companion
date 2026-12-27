@@ -140,6 +140,13 @@ export async function resolveSpaceServer(space, config, { force = false } = {}) 
   return null;
 }
 
+export async function fetchChunkPlans(origin) {
+  const base = normalizeOrigin(origin);
+  if (!base) return null;
+  const result = await fetchJson(`${base}/api/issues/current/chunk-plans`).catch(() => null);
+  return result?.ok ? result.data : null;
+}
+
 export async function navigateRemoteWindow(controlOrigin, { window: windowId, url }) {
   const origin = normalizeOrigin(controlOrigin);
   if (!origin) return { ok: false, delivered: false };

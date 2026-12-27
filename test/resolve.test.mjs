@@ -46,6 +46,22 @@ test("parses ZD_AI_FORGE_PORT from .env files and walks ancestors", () => {
   assert.deepEqual(parentPaths("C:\\work\\proj", 5), ["c:/work/proj", "c:/work", "c:/"]);
 });
 
+test("opens the workspace's default ChunkPlan as an exact, encoded comparison, never a resume", () => {
+  const origin = "http://127.0.0.1:8081";
+  const target = (catalog) => buildTargetUrl(origin, { view: "chunk-plan", window: "review", hideSidebar: true, catalog });
+  const defaultPlanPath = "plans/Équipe/05-It's (A&B) #1/ChunkPlan.md";
+  const catalog = { status: "available", stale: false, defaultPlanPath };
+  const url = new URL(target(catalog));
+  assert.deepEqual(Object.fromEntries(url.searchParams), {
+    comparison: "chunk-plan", planPath: defaultPlanPath, window: "review", sidebar: "hidden",
+  });
+  assert.doesNotMatch(url.search, /['()]/);
+  assert.equal(target({ ...catalog, stale: true }), null);
+  assert.equal(target({ ...catalog, defaultPlanPath: null }), null);
+  assert.equal(target({ status: "none" }), null);
+  assert.equal(target(null), null);
+});
+
 test("parses personal config, workspace overrides, and target remote-window URLs", () => {
   const cfg = parseConfig(
     JSON.stringify({

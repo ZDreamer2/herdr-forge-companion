@@ -1,10 +1,8 @@
-// Forge Companion: kept floating pill for Herdr App that opens/focuses a dedicated Forge
-// browser window and optionally auto-follows the active Herdr Space.
-
-import { View, div, image } from "gpui-kit";
+// One controller for a sidebar row or a kept floating pill.
+import { View, div, image, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { checking, closeOverlay, nextCommand, notify, props, spaces, theme, window as appWindow } from "herdr";
-import { loadConfig, navigateRemoteWindow, resolveSpaceServer } from "./bridge.js";
+import { checking, closeOverlay, layout, nextCommand, notify, props, spaces, theme, window as appWindow } from "herdr";
+import { fetchChunkPlans, loadConfig, navigateRemoteWindow, resolveSpaceServer } from "./bridge.js";
 import { focusCompanionWindow, launchCompanionWindow } from "./browser.js";
 import { buildTargetUrl } from "./resolve.js";
 
@@ -14,6 +12,22 @@ const RECENT_WINDOW_MS = 15_000;
 const RETRY_DELAYS_MS = [250, 500, 1_000, 1_500];
 const OPEN_RETRY_WINDOW_MS = 3_000;
 const OPEN_RETRY_DELAY_MS = 400;
+
+const JUMPS = [
+  { view: "issue", label: "Issue", icon: "file-text" },
+  { view: "chunk-plan", label: "ChunkPlan", icon: "layers" },
+  { view: "changes", label: "Changes", icon: "git-compare" },
+];
+
+function sidebar() {
+  return layout()?.children?.find((node) => node.id === "sidebar");
+}
+
+function button(id, t, tip, action) {
+  return h_flex().id(id).h(26).px(6).gap(6).rounded(6).items_center().justify_center()
+    .cursor_pointer().text_color(t.muted).hover((s) => s.bg(t.hover).text_color(t.foreground))
+    .tooltip(tip).on_mouse_down("left", (_e, cx) => cx.stop_propagation()).on_click(action);
+}
 
 function readSavedFollow() {
   try {
@@ -44,6 +58,12 @@ export default class ForgeCompanion extends View {
     this.followTimer = null;
 
     if (checking()) return;
+    // A kept pill can be restored alongside a newly installed sidebar block.
+    const overlayId = props()?.overlay;
+    if (overlayId && sidebar()?.children?.some((node) => node.content?.mod === "forge-companion")) {
+      closeOverlay(overlayId);
+      return;
+    }
 
     cx.spawn(async (cx) => {
       const config = await loadConfig(true);
@@ -57,8 +77,7 @@ export default class ForgeCompanion extends View {
         const command = await nextCommand();
         try {
           if (command === "open") await this.openView("resume", cx);
-          else if (command === "issue") await this.openView("issue", cx);
-          else if (command === "changes") await this.openView("changes", cx);
+          else if (JUMPS.some((jump) => jump.view === command)) await this.openView(command, cx);
           else if (command === "toggle-follow") this.toggleFollow(cx);
         } catch (error) {
           try {
@@ -79,12 +98,20 @@ export default class ForgeCompanion extends View {
     this.autoFollow = next;
     saveFollow(next);
     if (next) this.scheduleFollow(cx);
+    else this.cancelFollow();
     cx.notify();
   }
 
-  scheduleFollow(cx) {
+  cancelFollow() {
     this.followTimer?.cancel();
-    const token = ++this.followToken;
+    this.followTimer = null;
+    this.retrying = false;
+    this.followToken++;
+  }
+
+  scheduleFollow(cx) {
+    this.cancelFollow();
+    const token = this.followToken;
     this.followTimer = cx.timer.after(FOLLOW_DEBOUNCE_MS, (cx) => {
       this.followTimer = null;
       if (token !== this.followToken) return;
@@ -145,12 +172,16 @@ export default class ForgeCompanion extends View {
 
   async openView(view, cx) {
     if (this.busy) return;
+    // A pending resume/retry must not override an explicit destination.
+    this.cancelFollow();
+    const token = this.followToken;
     this.busy = true;
     cx.notify();
     try {
       const space = this.activeSpace();
       const config = await loadConfig(true);
       const resolved = space ? await resolveSpaceServer(space, config, { force: true }) : null;
+      if (token !== this.followToken) return;
       this.matched = resolved && space ? { spaceId: space.id, ...resolved } : null;
       if (!resolved) {
         notify({
@@ -164,19 +195,33 @@ export default class ForgeCompanion extends View {
         return;
       }
 
+      const catalog = view === "chunk-plan" ? await fetchChunkPlans(resolved.origin) : null;
+      if (token !== this.followToken) return;
       const url = buildTargetUrl(resolved.origin, {
         view,
+        catalog,
         window: config.window,
         hideSidebar: config.hideSidebar,
       });
-      if (!url) return;
+      if (!url) {
+        const empty = catalog?.status === "none" || (catalog?.status === "available" && !catalog.stale && !catalog.defaultPlanPath);
+        notify({
+          title: "Forge Companion",
+          body: empty ? `No current ChunkPlan in ${resolved.name}.` : `Could not load ChunkPlans for ${resolved.name}.`,
+          level: "warning",
+          timeout: 4000,
+        });
+        return;
+      }
       const platform = appWindow()?.platform ?? "windows";
 
       let result = await navigateRemoteWindow(resolved.controlOrigin, { window: config.window, url });
       if (!result.delivered && Date.now() - this.lastDeliveredAt < OPEN_RETRY_WINDOW_MS) {
         await cx.sleep(OPEN_RETRY_DELAY_MS);
+        if (token !== this.followToken) return;
         result = await navigateRemoteWindow(resolved.controlOrigin, { window: config.window, url });
       }
+      if (token !== this.followToken) return;
       if (result.delivered) {
         this.connected = true;
         this.lastDeliveredAt = Date.now();
@@ -215,81 +260,43 @@ export default class ForgeCompanion extends View {
           ? `Auto-follow: ON · synced to ${this.lastSyncedName}`
           : "Auto-follow: ON · no Forge window connected";
     const followDotColor = !follow ? t.dim : this.retrying ? t.working : this.connected ? t.accent : t.muted;
-    const stop = (_e, cx) => cx.stop_propagation();
     const overlayId = props()?.overlay;
+    const width = sidebar()?.size?.px ?? 268;
+    const open = (view) => (_e, cx) => cx.spawn((cx) => this.openView(view, cx));
+    const openTip = isMatched ? `Open / focus Forge (${this.matched.origin})` : "Open Forge for active Space";
+    const resume = button("forge-open-btn", t, openTip, open("resume")).text_color(isMatched ? t.foreground : t.muted);
+    const logo = image("mods/forge-companion/forge.svg").size(16).flex_none();
+    const name = div().min_w(0).truncate().font_medium().child(this.busy ? "Opening…" : label);
+    const auto = button("forge-follow-btn", t, followTip, (_e, cx) => this.toggleFollow(cx))
+      .flex_none().when(follow, (el) => el.bg(t.selected).text_color(t.foreground))
+      .child(div().size(6).rounded(3).bg(followDotColor));
 
-    return h_flex()
-      .id("forge-companion-pill")
-      .h(32)
-      .px(6)
-      .gap(4)
-      .items_center()
-      .bg(t.popover)
-      .text_color(t.foreground)
-      .text_size(12)
-      .child(
-        div()
-          .id("forge-drag-handle")
-          .flex_none()
-          .px(2)
-          .tooltip("Drag to move Forge Companion")
-          .child(image("mods/forge-companion/forge.svg").size(16)),
-      )
-      .child(
-        h_flex()
-          .id("forge-open-btn")
-          .h(24)
-          .px(7)
-          .gap(5)
-          .rounded(6)
-          .items_center()
-          .cursor_pointer()
-          .text_color(isMatched ? t.foreground : t.muted)
-          .hover((s) => s.bg(t.hover).text_color(t.foreground))
-          .tooltip(isMatched ? `Open / focus Forge (${this.matched.origin})` : "Open Forge for active Space")
-          .on_mouse_down("left", stop)
-          .on_click((_e, cx) => {
-            cx.spawn(async (cx) => {
-              await this.openView("resume", cx);
-            });
-          })
-          .child(div().max_w(120).truncate().font_medium().child(this.busy ? "Opening…" : label)),
-      )
-      .child(
-        h_flex()
-          .id("forge-follow-btn")
-          .h(24)
-          .px(6)
-          .gap(5)
-          .rounded(6)
-          .items_center()
-          .cursor_pointer()
-          .when(follow, (el) => el.bg(t.selected).text_color(t.foreground))
-          .when(!follow, (el) => el.text_color(t.muted))
-          .hover((s) => s.bg(t.hover).text_color(t.foreground))
-          .tooltip(followTip)
-          .on_mouse_down("left", stop)
-          .on_click((_e, cx) => this.toggleFollow(cx))
-          .child(div().size(6).rounded(3).bg(followDotColor))
-          .child("Auto"),
-      )
-      .when(Boolean(overlayId), (el) =>
-        el.child(
-          div()
-            .id("forge-close-btn")
-            .size(20)
-            .rounded(5)
-            .flex()
-            .items_center()
-            .justify_center()
-            .cursor_pointer()
-            .text_color(t.dim)
-            .hover((s) => s.bg(t.hover).text_color(t.foreground))
-            .tooltip("Hide Forge Companion pill")
-            .on_mouse_down("left", stop)
-            .on_click(() => closeOverlay(overlayId))
-            .child("×"),
-        ),
-      );
+    if (overlayId) {
+      return h_flex().id("forge-companion-pill").h(32).px(6).gap(4).items_center().bg(t.popover).text_size(12)
+        .child(div().id("forge-drag-handle").px(2).tooltip("Drag to move Forge Companion").child(logo))
+        .child(resume.child(name.max_w(120)))
+        .child(auto.child("Auto"))
+        .child(button("forge-close-btn", t, "Hide Forge Companion pill", () => closeOverlay(overlayId)).child("×"));
+    }
+
+    const row = h_flex().id("forge-sidebar").size_full().items_center().border_t(1).border_color(t.border).text_size(12);
+    resume.child(logo);
+    if (width < 160) return row.justify_center().child(resume);
+
+    // Keep resume at the left and Auto at the right. Only the space between them changes on hover.
+    row.px(8).gap(2).on_hover((hovered, cx) => {
+      this.hovered = hovered;
+      cx.notify();
+    });
+    if (width >= 210) auto.child("Auto");
+    if (!this.hovered || width >= 195) resume.child(name).justify_start();
+    row.child(resume.flex_1().min_w(0));
+    if (this.hovered) {
+      for (const { view, label, icon } of JUMPS) {
+        const jump = button(`forge-${view}`, t, `Open ${label}`, open(view)).flex_none();
+        row.child(jump.child(width >= 330 ? label : svg(`mods/workspace-chrome/${icon}.svg`).size(15)));
+      }
+    }
+    return row.child(auto);
   }
 }

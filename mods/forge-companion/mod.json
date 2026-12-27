@@ -24,6 +24,11 @@
       "words": "forge roadmap spec issue"
     },
     {
+      "title": "Forge: Open ChunkPlan",
+      "command": "forge-companion.chunk-plan",
+      "words": "forge chunk plan preview"
+    },
+    {
       "title": "Forge: Open Changes",
       "command": "forge-companion.changes",
       "words": "forge diff changes review"

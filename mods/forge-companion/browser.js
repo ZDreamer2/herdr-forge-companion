@@ -2,7 +2,7 @@
 
 import { exec } from "herdr";
 
-const SAFE_URL = /^http:\/\/127\.0\.0\.1:\d{1,5}\/[A-Za-z0-9?&=_.-]*$/;
+const SAFE_URL = /^http:\/\/127\.0\.0\.1:\d{1,5}\/(?:[A-Za-z0-9?&=_.-]|%[0-9a-fA-F]{2})*$/;
 
 function psQuote(value) {
   return `'${String(value).replace(/'/g, "''")}'`;
